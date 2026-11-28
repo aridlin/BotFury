@@ -1906,6 +1906,45 @@ final class ProjectQueue {
         return false;
     }
 
+    synchronized boolean rescueTravelingDeposit(String world, StockCarrier carrier, long now,
+                                                 java.util.function.Function<String, ResourceSite> locate) throws IOException {
+        for (var project : projects.values()) {
+            if (!world.equals(project.world) || project.repeat != null || project.supplyChest == null || cancelled(project)
+                    || !availableProjectWorker(project, carrier.worker, now)) continue;
+            for (var deposit : project.jobs) {
+                if (deposit.state != State.LEASED || deposit.expiresAt <= now || !travelingContribution(deposit)
+                        || !deposit.work.locks.contains(project.supplyChest)) continue;
+                var target = transferTarget(deposit);
+                var chest = JSON.fromJson(deposit.work.payload, StationTarget.class).target;
+                var origin = locate.apply(deposit.worker);
+                if (target == null || target.item == null || chest == null || origin == null
+                        || distance(carrier.position, chest) > STOCK_CONTACT_RADIUS
+                        || Math.abs((long) carrier.position.y - chest.y()) > 2
+                        || distance(origin, chest) <= STOCK_CONTACT_RADIUS) continue;
+                var gather = find(project, deposit.work.sameWorkerAs);
+                if (gather == null || ownChestContributionBlocked(project, gather, deposit)) continue;
+                var observations = new HashMap<String, ChestObservation>();
+                collectChestStock(world, project, observations);
+                var observation = observations.get(project.supplyChest);
+                if (observation == null) continue;
+                int stock = stockCount(observation.report, target.item);
+                int missing = target.stock - stock;
+                int held = stockCount(carrier.items, target.item);
+                String cargo = contributionCargo(deposit, carrier.worker);
+                if (missing <= 0 || held < missing
+                        || held <= project.supplyRecoveries.getOrDefault(cargo, 0)
+                        && Objects.equals(project.supplyRecoveries.get(cargo + ":stock"), stock)) continue;
+                var items = stockReservationKeys(target.item);
+                if (!Collections.disjoint(pendingBuildMaterials(world, carrier.worker), items)
+                        || items.stream().anyMatch(item -> hasPendingDepositOf(world, carrier.worker, item))) continue;
+                // The traveler has no chest lock. Replacing its token cannot interrupt a chest transaction.
+                commit(depositContribution(project, deposit, observation, stock, carrier, held, now));
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Give the first delivery to a local carrier without changing the cumulative chest targets. */
     synchronized boolean rotateStalledDeposits(String world, StockCarrier local, long now,
                                                 java.util.function.Function<String, ResourceSite> locate,

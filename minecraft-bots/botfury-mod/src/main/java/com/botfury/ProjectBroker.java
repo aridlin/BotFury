@@ -110,7 +110,8 @@ final class ProjectBroker {
                 retryLocalStationPlacements(client, board, world);
                 for (var carrier : idleStockCarriers()) {
                     long recoveryTime = System.currentTimeMillis();
-                    if (board.rotateStalledDeposits(world, carrier, recoveryTime,
+                    if (board.rescueTravelingDeposit(world, carrier, recoveryTime, worker -> workerPosition(worker, true))
+                            || board.rotateStalledDeposits(world, carrier, recoveryTime,
                             ProjectBroker::workerPosition, ProjectBroker::heldCount)
                             || board.rescueFailedDeposit(world, carrier, recoveryTime)) {
                         BotEvents.add("info", "projects", carrier.worker() + " took over a stalled delivery nearby");

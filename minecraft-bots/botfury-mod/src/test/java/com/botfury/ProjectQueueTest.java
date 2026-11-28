@@ -2689,6 +2689,61 @@ class ProjectQueueTest {
         assertEquals(receipt, restored.snapshot(12).get(0).jobs().get(1).chest().report());
     }
 
+    @Test void aNearbyCarrierCanFinishAnUnderfilledDepositWhileTheOriginalCarrierIsStillTraveling() throws Exception {
+        var path = directory.resolve("traveling-deposit-handoff.json");
+        var queue = new ProjectQueue(path);
+        var remote = new ProjectQueue.ResourceSite(90, -40, 23);
+        var near = new ProjectQueue.ResourceSite(3, 64, 2);
+        String id = "manifest-stock";
+        String chest = "block:3,64,0";
+        String partner = "block:4,64,0";
+        String item = "minecraft:diamond";
+        var dig = job("dig", GATHER, List.of()).withPayload(
+                "{\"resource\":\"diamond\",\"variant\":\"both\",\"item\":\"minecraft:diamond\",\"count\":65}");
+        var deposit = new ProjectQueue.Work("bank", TRANSFER,
+                "{\"direction\":\"DEPOSIT\",\"item\":\"minecraft:diamond\",\"stock\":65,\"target\":{\"x\":3,\"y\":64,\"z\":0}}",
+                List.of(dig.id()), Set.of(chest, partner), dig.id());
+        queue.submitSupplied(id, WORLD, List.of(dig, deposit), chest);
+        var miner = queue.claim(WORLD, "miner", Set.of(GATHER), 1).job();
+        assertTrue(queue.finish(id, "dig", miner.lease(), false, ProjectQueue.CARGO_CHECKPOINT, null, remote, 2));
+        var first = queue.offerCheckpointDeposit(WORLD, "miner", id, 3, near, (worker, material) -> 63).job();
+        var banked = new ProjectQueue.ChestReport(chest, java.util.Map.of(item, 63));
+        assertTrue(queue.finish(id, "bank", first.lease(), false, "Partial delivery", banked, null, true, 4));
+
+        var traveler = queue.offerInterruptedDeposit(WORLD, "returning", id, 5, remote,
+                (worker, material) -> 1, ProjectQueue.STAGED_STOCK_RETURN_REVISION).job();
+        assertTrue(ProjectQueue.travelingContribution(traveler));
+        assertNull(queue.claim(WORLD, "nearby", Set.of(TRANSFER), id, 6));
+        var helper = new ProjectQueue.StockCarrier("nearby", near, java.util.Map.of(item, 2));
+        var shortCargo = new ProjectQueue.StockCarrier("nearby", near, java.util.Map.of(item, 1));
+        assertFalse(queue.rescueTravelingDeposit(WORLD, shortCargo, 7, name -> remote));
+        assertFalse(queue.rescueTravelingDeposit(WORLD, helper, 7, name -> near));
+        var inspect = job("inspect", TRANSFER, List.of()).withPayload(
+                "{\"direction\":\"VERIFY_STOCK\",\"item\":\"minecraft:dirt\",\"stock\":1}");
+        queue.submit("other", WORLD, List.of(new ProjectQueue.Work(inspect.id(), inspect.kind(), inspect.payload(),
+                inspect.needs(), Set.of(partner))));
+        var lock = queue.claim(WORLD, "keeper", Set.of(TRANSFER), "other", 8).job();
+        assertFalse(queue.rescueTravelingDeposit(WORLD, helper, 9, name -> remote));
+        assertTrue(queue.finish("other", "inspect", lock.lease(), true, "Verified stock",
+                new ProjectQueue.ChestReport(partner, java.util.Map.of("minecraft:dirt", 1)), 10));
+
+        assertTrue(queue.rescueTravelingDeposit(WORLD, helper, 11, name -> remote));
+        var restored = new ProjectQueue(path);
+        assertNull(restored.renew(id, "bank", traveler.lease(), 12));
+        var claimed = restored.claim(WORLD, "nearby", Set.of(TRANSFER), id, 12).job();
+        assertEquals("nearby", claimed.worker());
+        assertFalse(ProjectQueue.travelingContribution(claimed));
+        assertEquals(banked, claimed.chest().report());
+        assertEquals(deposit, claimed.work());
+        assertFalse(restored.rescueTravelingDeposit(WORLD, helper, 13, name -> remote));
+        var receipt = new ProjectQueue.ChestReport(chest, java.util.Map.of(item, 65));
+        assertTrue(restored.finish(id, "bank", claimed.lease(), true, "Observed 65 diamonds", receipt, 14));
+        var complete = restored.snapshot(15).stream().filter(project -> project.id().equals(id)).findFirst().orElseThrow();
+        assertTrue(complete.jobs().stream().allMatch(step -> step.state() == ProjectQueue.State.DONE));
+        assertEquals(receipt, complete.jobs().get(1).chest().report());
+        assertEquals(1, complete.supplyRecoveries().get("contribution:bank:returning"));
+    }
+
     @Test void surfaceLogsBankMixedCargoAndResumeOnlyTheMissingCount() throws Exception {
         var queue = new ProjectQueue(directory.resolve("wood-checkpoint.json"));
         String chest = "block:3,64,0";

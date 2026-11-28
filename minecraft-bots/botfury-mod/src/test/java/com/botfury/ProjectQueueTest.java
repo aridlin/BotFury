@@ -4283,6 +4283,38 @@ class ProjectQueueTest {
         assertNull(retry.resourceSite());
     }
 
+    @Test void constructionCargoStaysInStorageUntilAPlacementPhaseOpens() throws Exception {
+        String chest = "block:3,64,0";
+        String item = "minecraft:oak_fence_gate";
+        var queue = new ProjectQueue(directory.resolve("defer-construction-pickup.json"));
+        var stock = new ProjectQueue.Work("stock", TRANSFER,
+                "{\"direction\":\"DEPOSIT\",\"item\":\"minecraft:oak_fence_gate\",\"stock\":2}",
+                List.of(), Set.of(chest));
+        var pickup = new ProjectQueue.Work("take", TRANSFER,
+                "{\"direction\":\"TAKE\",\"item\":\"minecraft:oak_fence_gate\",\"stock\":2}",
+                List.of("stock"), Set.of(chest), null, null, item);
+        var first = new ProjectQueue.Work("place-1", BUILD, "{}", List.of("take", "front-ready"), Set.of(), "take");
+        var other = new ProjectQueue.Work("place-2", BUILD, "{}", List.of("take", "back-ready"), Set.of(), "take");
+        queue.submitSupplied("house", WORLD, List.of(stock, pickup,
+                job("clear-front", EXCAVATE, List.of()), job("clear-back", EXCAVATE, List.of()),
+                job("front-ready", BARRIER, List.of("clear-front")), job("back-ready", BARRIER, List.of("clear-back")),
+                first, other), chest);
+        var bank = queue.claim(WORLD, "builder", Set.of(TRANSFER), 1).job();
+        assertTrue(queue.finish("house", "stock", bank.lease(), true, "Stored materials",
+                new ProjectQueue.ChestReport(chest, java.util.Map.of(item, 2)), 2));
+        assertNull(queue.claim(WORLD, "builder", Set.of(TRANSFER), 3));
+        var waiting = ProjectDiagnostics.steps(queue.snapshot(3).get(0), 10);
+        assertFalse(waiting.stream().anyMatch(entry -> entry.job().work().id().equals("take")));
+        var clear = queue.claim(WORLD, "excavator", Set.of(EXCAVATE), 4).job();
+        assertEquals("clear-front", clear.work().id());
+        assertTrue(queue.finish("house", "clear-front", clear.lease(), true, "Observed air", 5));
+        var take = queue.claim(WORLD, "builder", Set.of(TRANSFER), 6).job();
+        assertEquals("take", take.work().id());
+        assertTrue(queue.finish("house", "take", take.lease(), true, "Observed carried materials",
+                new ProjectQueue.ChestReport(chest, java.util.Map.of()), 7));
+        assertEquals("place-1", queue.claim(WORLD, "builder", Set.of(BUILD), 8).job().work().id());
+    }
+
     @Test void settledConstructionDepositsDoNotReserveTheOriginalBatchSizeForever() throws Exception {
         String chest = "block:3,64,0";
         String item = "minecraft:cobblestone";

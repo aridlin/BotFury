@@ -29,6 +29,7 @@ final class ProjectDiagnostics {
                 required.addAll(job.work().needs());
             }
         }
+        var deferredPickups = ProjectQueue.deferredConstructionPickups(jobs);
         var entries = new ArrayList<Entry>();
         for (var state : List.of(ProjectQueue.State.FAILED, ProjectQueue.State.LEASED, ProjectQueue.State.WAITING)) {
             for (var job : project.jobs()) {
@@ -36,6 +37,8 @@ final class ProjectDiagnostics {
                 if (job.state() != state
                         || job.work().kind() == ProjectQueue.Kind.RESUPPLY && state == ProjectQueue.State.FAILED
                         && !required.contains(job.work().id())) continue;
+                if (state == ProjectQueue.State.WAITING && job.work().constructionMaterial() != null
+                        && deferredPickups.contains(job.work().id())) continue;
                 if (state == ProjectQueue.State.WAITING && job.work().needs().stream().anyMatch(id -> {
                     var dependency = jobs.get(id).state();
                     return dependency != ProjectQueue.State.DONE

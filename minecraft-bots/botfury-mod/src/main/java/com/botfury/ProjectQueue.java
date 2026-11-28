@@ -1640,11 +1640,13 @@ final class ProjectQueue {
             }
             var unavailableStations = unavailableOwnedStations(project);
             var blocked = blockedJobs(project);
+            var deferredPickups = deferredConstructionPickups(byId);
             String deposit = project.repeat == null ? null : pendingDeposit(project, done);
             boolean manifest = project.supplyChest != null && project.repeat == null && project.id.startsWith("manifest-");
             for (Job job : project.jobs) {
-                if (job.work.constructionMaterial != null && carried.contains(job.work.constructionMaterial)
-                        && !recoveryPickupPrecedesReservations(project, job, worker)) continue;
+                if (job.work.constructionMaterial != null && (deferredPickups.contains(job.work.id)
+                        || carried.contains(job.work.constructionMaterial)
+                        && !recoveryPickupPrecedesReservations(project, job, worker))) continue;
                 if (ownedLane != null && !ownedLane.equals(lane(job.work.id))) continue;
                 if (deposit != null && job.work.kind == Kind.TRANSFER && !deposit.equals(job.work.id)) continue;
                 if (job.work.kind.coordinatorOnly() || cargoAwaitingHandoff.contains(job.work.sameWorkerAs)
@@ -1740,6 +1742,22 @@ final class ProjectQueue {
         }
         return fallbackJob == null ? null
                 : assignWithPreparationStock(fallbackProject, fallbackJob, worker, now, position, kinds, supportsPickupReserve ? heldCount : null);
+    }
+
+    static Set<String> deferredConstructionPickups(Map<String, Job> jobs) {
+        var waiting = new HashSet<String>();
+        var ready = new HashSet<String>();
+        for (var consumer : jobs.values()) {
+            String pickup = consumer.work.sameWorkerAs;
+            if (pickup == null || consumer.state == State.DONE) continue;
+            // Explicit build barriers separate phases. Ordinary dependencies can still stage cargo in advance.
+            boolean blockedByPhase = consumer.work.kind == Kind.BUILD && consumer.work.needs.stream()
+                    .map(jobs::get).anyMatch(dep -> dep.state != State.DONE
+                            && (dep.work.kind == Kind.BARRIER || dep.work.kind == Kind.SETTLEMENT_BARRIER));
+            (blockedByPhase ? waiting : ready).add(pickup);
+        }
+        waiting.removeAll(ready);
+        return waiting;
     }
 
     private static boolean earlierManifestBatch(String candidate, String current) {

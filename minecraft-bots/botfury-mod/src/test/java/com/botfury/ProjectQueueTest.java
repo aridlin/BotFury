@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executors;
 import static com.botfury.ProjectQueue.Kind.*;
@@ -1737,6 +1738,27 @@ class ProjectQueueTest {
         queue = new ProjectQueue(journal);
         assertNull(queue.routeToolDelivery("order", supply.work().id(), supply.lease(), 10));
         assertTrue(queue.finish("order", supply.work().id(), supply.lease(), true, "Delivered workbench", 11));
+    }
+
+    @Test void resupplyTracksTheExactRecipientLeaseThatCompleted() throws Exception {
+        var journal = directory.resolve("completed-resupply-recipient.json");
+        var queue = new ProjectQueue(journal);
+        String chest = "block:0,64,0";
+        var deposit = new ProjectQueue.Work("return", TRANSFER,
+                "{\"direction\":\"DEPOSIT\",\"item\":\"minecraft:diamond\",\"stock\":3}", List.of(), Set.of(chest));
+        queue.submit("order", WORLD, List.of(deposit, job("next", GATHER, List.of(deposit.id()))));
+        var recipient = queue.claim(WORLD, "miner", Set.of(TRANSFER), 1).job();
+        assertNotNull(queue.renew("order", deposit.id(), recipient.lease(), null, 2, true, true));
+        var site = new ProjectQueue.ResourceSite(0, -20, 0);
+        var delivery = queue.offerRouteTool(WORLD, "helper", null, 3, null, 0, true,
+                name -> site, (name, item) -> 0).job();
+        assertFalse(queue.resupplySourceCompleted("order", delivery.work().id(), delivery.lease(), 4));
+        assertTrue(queue.finish("order", deposit.id(), recipient.lease(), true, "Verified deposits",
+                new ProjectQueue.ChestReport(chest, Map.of("minecraft:diamond", 3)), 5));
+        assertEquals("next", queue.claim(WORLD, "miner", Set.of(GATHER), 6).job().work().id());
+        var restored = new ProjectQueue(journal);
+        assertTrue(restored.resupplySourceCompleted("order", delivery.work().id(), delivery.lease(), 7));
+        assertFalse(restored.resupplySourceCompleted("order", delivery.work().id(), recipient.lease(), 7));
     }
 
     @Test void routeWorkbenchCanUseOnlyUnreservedConstructionStock() throws Exception {

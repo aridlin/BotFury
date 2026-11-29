@@ -959,6 +959,12 @@ final class ProjectBroker {
                     var delivery = board.routeToolDelivery(request.project, request.job, request.token, now);
                     if (request.success && delivery != null
                             && heldCount(delivery.recipient(), delivery.item()) < delivery.previousCount() + delivery.quantity()) {
+                        if (board.resupplySourceCompleted(request.project, request.job, request.token, now)) {
+                            boolean ended = board.finish(request.project, request.job, request.token, false,
+                                    "Recipient finished the job before pickup was confirmed", now);
+                            reply(exchange, ended ? 200 : 409, ended);
+                            return;
+                        }
                         var renewed = board.renew(request.project, request.job, request.token, null, now);
                         reply(exchange, renewed == null ? 409 : 202, renewed);
                         return;

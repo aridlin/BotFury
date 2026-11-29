@@ -2318,12 +2318,24 @@ final class ProjectQueue {
         for (var recipient : project.jobs) {
             if (recipient.state != State.LEASED || recipient.expiresAt <= now || recipient.lease == null
                     || !delivery.recipient.equalsIgnoreCase(recipient.worker)) continue;
-            String source = recipient.lease.toString();
-            if (jobId.equals("stick-resupply-" + source) || jobId.equals("route-tool-" + source)
-                    || jobId.equals("route-tool-" + source + "-retry") || jobId.equals("food-resupply-" + source)
-                    || jobId.startsWith("food-resupply-" + source + "-")) return delivery.recipient;
+            if (resupplyForLease(jobId, recipient.lease)) return delivery.recipient;
         }
         return null;
+    }
+
+    synchronized boolean resupplySourceCompleted(String projectId, String jobId, UUID token, long now) {
+        var project = projects.get(projectId);
+        if (project == null || cancelled(project)) return false;
+        var delivery = routeToolDelivery(projectId, jobId, token, now);
+        if (delivery == null) return false;
+        return project.jobs.stream().anyMatch(source -> source.state == State.DONE && source.lease != null
+                && delivery.recipient.equalsIgnoreCase(source.worker) && resupplyForLease(jobId, source.lease));
+    }
+
+    private static boolean resupplyForLease(String jobId, UUID source) {
+        return jobId.equals("stick-resupply-" + source) || jobId.equals("route-tool-" + source)
+                || jobId.equals("route-tool-" + source + "-retry") || jobId.equals("food-resupply-" + source)
+                || jobId.startsWith("food-resupply-" + source + "-");
     }
 
     synchronized Assignment offerStickResupply(String world, String worker, String projectId, long now,

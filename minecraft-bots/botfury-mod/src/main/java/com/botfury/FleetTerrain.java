@@ -139,6 +139,7 @@ final class FleetTerrain {
     private static BakedQuad topQuad(MinecraftClient client, BlockState state, BlockPos pos) {
         if (!state.getFluidState().isEmpty()) return null;
         var model = client.getBlockRenderManager().getModel(state);
+        if (model == client.getBakedModelManager().getMissingModel()) return null;
         MODEL_RANDOM.setSeed(state.getRenderingSeed(pos));
         for (BakedQuad quad : model.getQuads(state, Direction.UP, MODEL_RANDOM)) {
             if (quad.getFace() == Direction.UP) return quad;

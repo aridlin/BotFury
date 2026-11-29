@@ -2152,11 +2152,12 @@ final class ProjectQueue {
                 String handoff = "build-handoff:" + pickup.work.id;
                 String poseHandoff = (scaffold ? "scaffold-handoff:" : "pose-handoff:") + job.work.id;
                 if (project.supplyRecoveries.containsKey(poseHandoff)) continue;
+                boolean replannedFailure = job.state == State.FAILED && failedApproach
+                        && project.supplyRecoveries.containsKey("pose:" + job.work.id);
                 boolean useAlternatePose = !scaffold
                         && project.supplyRecoveries.getOrDefault(handoff, 0) >= MAX_SUPPLY_RECOVERIES;
                 if (useAlternatePose) {
-                    if (job.state != State.FAILED || !failedApproach
-                            || !project.supplyRecoveries.containsKey("pose:" + job.work.id)) continue;
+                    if (!replannedFailure) continue;
                     var storage = JSON.fromJson(pickup.work.payload, StationTarget.class).target;
                     if (distance > 40 || target.y() - candidate.y > CONSTRUCTION_PICKUP_RETRY_CLIMB
                             || storage == null || distance(candidate, storage) > 32) continue;
@@ -2173,7 +2174,8 @@ final class ProjectQueue {
                 boolean reassigned = scaffold || useAlternatePose
                         ? handoffSinglePlacement(project, job, pickup, worker, held, canCollect, poseHandoff, now)
                         : reassignConstructionCargo(project, pickup, worker, held, canCollect, handoff, MAX_SUPPLY_RECOVERIES, now);
-                if (reassigned) {
+                if (reassigned || !scaffold && !useAlternatePose && replannedFailure
+                        && handoffSinglePlacement(project, job, pickup, worker, held, canCollect, poseHandoff, now)) {
                     return true;
                 }
             }

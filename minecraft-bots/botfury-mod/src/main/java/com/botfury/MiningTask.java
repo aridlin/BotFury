@@ -109,6 +109,7 @@ final class MiningTask {
     private static int surfaceLedgeEnds;
     private static final int SURFACE_LEDGE_TICKS = 180;
     private static BlockPos surfaceRouteGoal, surfaceExplorationGoal, surfaceTrailWaypoint;
+    private static BlockPos elevatedApproachTarget;
     private static final Map<BlockPos, Integer> rejectedSurfaceExits = new HashMap<>();
     private static int surfaceProgressAt, surfaceProgressY;
     private static double surfaceProgressDistance;
@@ -327,6 +328,7 @@ final class MiningTask {
         checkedWiderBeforeRememberedSite = false;
         nextLocalWideScan = 0;
         surfaceRouteGoal = surfaceExplorationGoal = null;
+        elevatedApproachTarget = null;
         rejectedSurfaceExits.clear();
         resetSurfaceTrail();
         nextSurfaceSurvey = 0;
@@ -568,7 +570,7 @@ final class MiningTask {
         for (int checked = 0; checked < STANDS_PER_TICK && !pendingCandidates.isEmpty(); checked++) {
             var candidate = pendingCandidates.removeFirst();
             if (!client.world.isChunkLoaded(candidate.getX() >> 4, candidate.getZ() >> 4)
-                    || !matches(client, candidate) || protectedTarget(client, candidate)
+                    || rejected.containsKey(candidate) || !matches(client, candidate) || protectedTarget(client, candidate)
                     || deferredOreRoute(client, candidate)) continue;
             if (!hasTool(client, client.world.getBlockState(candidate))) {
                 scanNeedsTool = true;
@@ -1031,6 +1033,7 @@ final class MiningTask {
         var feet = client.player.getBlockPos();
         if (surfaceRouteGoal != null && feet.getY() >= surfaceRouteGoal.getY() - 2) {
             surfaceRouteGoal = null;
+            elevatedApproachTarget = null;
             resetSurfaceTrail();
             subsurface.stop();
             if (pathActive) stopPath();
@@ -1052,6 +1055,13 @@ final class MiningTask {
                 BotEvents.add("info", "movement", "Trying another surface exit after a stalled climb toward "
                         + surfaceRouteGoal.toShortString());
                 rejectedSurfaceExits.put(surfaceRouteGoal, age + SURFACE_EXIT_BACKOFF_TICKS);
+                if (elevatedApproachTarget != null) {
+                    // Releasing the claim for a climb must not make the same blocked target immediately eligible.
+                    rejected.put(elevatedApproachTarget, age + SURFACE_EXIT_BACKOFF_TICKS);
+                    BotEvents.add("info", "mining", "Skipping resource after a stalled climb at "
+                            + elevatedApproachTarget.toShortString());
+                    elevatedApproachTarget = null;
+                }
                 surfaceRouteGoal = null;
                 resetSurfaceTrail();
                 subsurface.stop();
@@ -1087,6 +1097,7 @@ final class MiningTask {
                 || excluded != null && (excluded.contains(goal) || excluded.contains(goal.up()))
                 || !ProjectWorker.knownTrailFooting(client, goal)) return false;
         stopPath();
+        elevatedApproachTarget = target;
         clearReservation();
         pendingCandidates.clear();
         resetSurfaceTrail();

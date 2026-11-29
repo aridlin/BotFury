@@ -3683,8 +3683,11 @@ final class ProjectQueue {
             var gather = deposit.work.sameWorkerAs == null ? null : find(project, deposit.work.sameWorkerAs);
             boolean activeGather = gather != null && gather.state == State.LEASED && gather.expiresAt > now
                     && handoffWorker(gather) == null && !GATHER_STOCK_CONFIRMED.equals(gather.evidence);
-            if (deposit.state == State.WAITING && gather != null && gather.work.kind == Kind.GATHER
-                    && (gather.state == State.WAITING || gather.state == State.FAILED || activeGather)) {
+            boolean awaitingGather = deposit.state == State.WAITING && gather != null
+                    && (gather.state == State.WAITING || gather.state == State.FAILED || activeGather);
+            boolean failedDelivery = deposit.state == State.FAILED && TARGET_TIMEOUT.equals(deposit.evidence)
+                    && gather != null && gather.state == State.DONE && deposit.chest != null;
+            if ((awaitingGather || failedDelivery) && gather.work.kind == Kind.GATHER) {
                 var source = gatherSource(gather.work.payload);
                 if (source != null && item.equals(source.item)) {
                     // The earlier miner keeps its lease until new stock is actually observed.
@@ -3849,10 +3852,14 @@ final class ProjectQueue {
                 && !project.supplyRecoveries.containsKey(rebuiltRetryKey);
         boolean retry = legacyRetry || rebuiltStorageRetry
                 || (deposit.attempts == 1 && CONTRIBUTION_RETRY.equals(deposit.evidence));
-        boolean additionalCargo = interrupted && deposit.chest != null && CONTRIBUTION_SETTLED.equals(deposit.evidence);
         var target = transferTarget(deposit);
         var payload = JSON.fromJson(gather.work.payload, com.google.gson.JsonObject.class);
         if (target == null || !item.equals(target.item) || payload == null || !payload.has("count")) return null;
+        int stock = deposit.chest == null ? 0 : stockCount(deposit.chest.report, item);
+        boolean failedDelivery = deposit.state == State.FAILED && TARGET_TIMEOUT.equals(deposit.evidence)
+                && returnRevision >= STAGED_STOCK_RETURN_REVISION && carriedTotal >= target.stock - stock;
+        boolean additionalCargo = interrupted && deposit.chest != null
+                && (CONTRIBUTION_SETTLED.equals(deposit.evidence) || failedDelivery);
         String cargo = contributionCargo(deposit, worker);
         int earlierCount = project.supplyRecoveries.getOrDefault(cargo, 0);
         var origin = project.contributionOrigins.get(cargo);
@@ -3867,7 +3874,6 @@ final class ProjectQueue {
                     || !retry && (deposit.attempts != 0 || CONTRIBUTION_SETTLED.equals(deposit.evidence)))
                 || now < deposit.expiresAt || !deposit.work.locks.contains(project.supplyChest)
                 || project.jobs.stream().anyMatch(job -> job != deposit && job.work.needs.contains(gather.work.id))) return null;
-        int stock = deposit.chest == null ? 0 : stockCount(deposit.chest.report, item);
         if (additionalCargo) {
             if (stock >= target.stock) return null;
             // Older journals recorded the count but lacked a location. Let a live position anchor one new attempt.

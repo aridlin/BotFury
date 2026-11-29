@@ -2509,6 +2509,55 @@ class ProjectQueueTest {
         assertNull(queue.renew("stock", first.id(), early.lease(), cave, 9));
     }
 
+    @Test void laterMiningCheckpointCanRecoverAnExhaustedEarlierDelivery() throws Exception {
+        String chest = "block:3,64,0";
+        String item = "minecraft:diamond";
+        String project = "manifest-mining";
+        var cave = new ProjectQueue.ResourceSite(83, -53, -47);
+        var near = new ProjectQueue.ResourceSite(3, 64, 1);
+        var path = directory.resolve("failed-predecessor-deposit.json");
+        var queue = new ProjectQueue(path);
+        var first = job("first", GATHER, List.of()).withPayload(
+                "{\"resource\":\"diamond\",\"variant\":\"both\",\"item\":\"minecraft:diamond\",\"count\":2}");
+        var later = job("later", GATHER, List.of()).withPayload(first.payload().replace("\"count\":2", "\"count\":13"));
+        String payload = "{\"direction\":\"DEPOSIT\",\"item\":\"minecraft:diamond\",\"stock\":52,\"target\":{\"x\":3,\"y\":64,\"z\":0}}";
+        var banked = new ProjectQueue.Work("banked", TRANSFER, payload.replace("52", "50"), List.of(), Set.of(chest));
+        var earlier = new ProjectQueue.Work("early-bank", TRANSFER, payload,
+                List.of(first.id(), banked.id()), Set.of(chest), first.id());
+        var laterBank = new ProjectQueue.Work("later-bank", TRANSFER, payload.replace("52", "65"),
+                List.of(later.id(), earlier.id()), Set.of(chest), later.id());
+        queue.submitSupplied(project, WORLD, List.of(banked, first, earlier, later, laterBank), chest);
+        var initial = queue.claim(WORLD, "first-miner", Set.of(TRANSFER), 1).job();
+        var receipt = new ProjectQueue.ChestReport(chest, java.util.Map.of(item, 50));
+        assertTrue(queue.finish(project, banked.id(), initial.lease(), true, "Observed 50", receipt, 2));
+        var gathered = queue.claim(WORLD, "first-miner", Set.of(GATHER), 3).job();
+        assertTrue(queue.finish(project, first.id(), gathered.lease(), true, "Gathered 2", 4));
+        for (int time = 5; time < 11; time += 2) {
+            var timedOut = queue.claim(WORLD, "first-miner", Set.of(TRANSFER), time).job();
+            assertTrue(queue.finish(project, earlier.id(), timedOut.lease(), false, ProjectQueue.TARGET_TIMEOUT, receipt, time + 1));
+        }
+        var checkpoint = queue.claim(WORLD, "later-miner", Set.of(GATHER), 11).job();
+        assertTrue(queue.finish(project, later.id(), checkpoint.lease(), false,
+                ProjectQueue.CARGO_CHECKPOINT, null, cave, 12));
+        int revision = ProjectQueue.STAGED_STOCK_RETURN_REVISION;
+        assertNull(queue.offerUrgentMiningDeposit(WORLD, "later-miner", project, 13, cave, (worker, id) -> 4, revision - 1));
+        assertNull(queue.offerUrgentMiningDeposit(WORLD, "later-miner", project, 13, cave, (worker, id) -> 1, revision));
+        var rescue = queue.offerUrgentMiningDeposit(WORLD, "later-miner", project, 14, cave, (worker, id) -> 4, revision).job();
+        assertEquals(earlier, rescue.work());
+        assertTrue(ProjectQueue.travelingContribution(rescue));
+        assertEquals(receipt, rescue.chest().report());
+        var restored = new ProjectQueue(path);
+        assertFalse(ProjectQueue.travelingContribution(restored.renew(project, earlier.id(), rescue.lease(), null,
+                15, false, false, worker -> near)));
+        var verified = new ProjectQueue.ChestReport(chest, java.util.Map.of(item, 52));
+        assertTrue(restored.finish(project, earlier.id(), rescue.lease(), true, "Observed 52", verified, 16));
+        var jobs = restored.snapshot(17).get(0).jobs();
+        assertEquals(gathered.lease(), jobs.get(1).lease());
+        assertEquals(verified, jobs.get(2).chest().report());
+        assertEquals(later.payload(), jobs.get(3).work().payload());
+        assertEquals(ProjectQueue.State.WAITING, jobs.get(4).state());
+    }
+
     @Test void carrierCanRebankAgainstARebuiltChestAfterItsOldReceiptWasCleared() throws Exception {
         var journal = directory.resolve("rebank-after-owned-storage-loss.json");
         String chest = "block:3,64,0";

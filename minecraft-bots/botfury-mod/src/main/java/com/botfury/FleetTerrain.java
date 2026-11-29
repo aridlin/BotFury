@@ -5,6 +5,7 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.MapColor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.render.model.BakedQuad;
+import net.minecraft.client.texture.MissingSprite;
 import net.minecraft.client.texture.SpriteContents;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.math.BlockPos;
@@ -116,7 +117,9 @@ final class FleetTerrain {
                 var quad = topQuad(client, state, pos);
                 int tint = quad != null && quad.hasColor()
                         ? client.getBlockColors().getColor(state, world, pos, quad.getColorIndex()) : -1;
-                int[] texture = quad == null ? null : SPRITES.computeIfAbsent(quad.getSprite().getContents(), FleetTerrain::readTexels);
+                var sprite = quad == null ? null : quad.getSprite().getContents();
+                int[] texture = sprite == null || MissingSprite.getMissingSpriteId().equals(sprite.getId())
+                        ? null : SPRITES.computeIfAbsent(sprite, FleetTerrain::readTexels);
                 for (int tz = 0; tz < CHUNK; tz++) {
                     int offset = (z * CHUNK + tz) * PIXELS + x * CHUNK;
                     for (int tx = 0; tx < CHUNK; tx++) {

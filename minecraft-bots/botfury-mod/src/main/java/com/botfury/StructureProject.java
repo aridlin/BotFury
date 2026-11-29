@@ -1075,12 +1075,13 @@ final class StructureProject {
             existing.putAll(built);
             var simulated = new HashMap<>(layout);
             simulated.putAll(built);
+            var accessSearch = new BuildAccessSearch(client, pos, cleared, existing, simulated, placed);
             Predicate<BlockPos> removalStand = feet ->
                     safeStand(client, feet, existing) && safeStand(client, feet, simulated)
                             && canRemoveBlock(client, feet, pos, existing)
                             && canRemoveBlock(client, feet, pos, simulated)
                             && (safeStand(client, feet, cleared)
-                            || builtAccess(client, feet, pos, cleared, existing, simulated, placed) != null);
+                            || accessSearch.find(feet) != null);
             var placement = placements.get(placements.size() - 1 - steps.size());
             // Prefer the proven construction approach when it still has a clear removal face.
             var stand = ProjectBlock.parse(placement.payload()).stand();
@@ -1131,6 +1132,8 @@ final class StructureProject {
         var placement = placementState(cell, ready);
         if (placement == null) return null;
         Map<BlockPos, BlockState> current = null;
+        BuildAccessSearch plannedAccess = null;
+        BuildAccessSearch exposedAccess = null;
         for (Direction face : ProjectPlacement.faces(placement)) {
             var support = cell.pos.offset(face.getOpposite());
             if (!loaded(client, support)) continue;
@@ -1148,6 +1151,8 @@ final class StructureProject {
             if (current == null) {
                 current = new HashMap<>(cleared);
                 current.putAll(ready);
+                plannedAccess = new BuildAccessSearch(client, cell.pos, cleared, current, desired, placed);
+                exposedAccess = new BuildAccessSearch(client, cell.pos, cleared, current, current, placed);
             }
             var built = current;
             stand = findPlacementStand(client, cell.pos, face, pos ->
@@ -1157,12 +1162,13 @@ final class StructureProject {
             if (stand != null) return new BuildPose(stand, face, support, true);
             for (boolean exposed : new boolean[]{false, true}) {
                 var visibleLayout = exposed ? built : desired;
+                var accessSearch = exposed ? exposedAccess : plannedAccess;
                 var accessRoutes = new HashMap<BlockPos, BuildAccess>();
                 stand = findPlacementStand(client, cell.pos, face, pos -> {
                     if (!placed.containsKey(pos.down()) || !safeStand(client, pos, built)
                             || !safeStand(client, pos, visibleLayout)
                             || !clearBuildFace(client, pos, cell.pos, support, face, visibleLayout, placement, avoidCorners)) return false;
-                    var access = builtAccess(client, pos, cell.pos, cleared, built, visibleLayout, placed);
+                    var access = accessSearch.find(pos);
                     if (access == null) return false;
                     accessRoutes.put(pos, access);
                     return true;
@@ -1190,7 +1196,7 @@ final class StructureProject {
                 if (!safeStand(client, stand, layout)
                         || !airAt(client, cell.pos.up(), layout) || !airAt(client, cell.pos.up(2), layout)
                         || !hitsFace(client, eye, click, cell.pos, support, face, layout)) continue;
-                var access = builtAccess(client, stand, cell.pos, cleared, current, layout, placed);
+                var access = (exposed ? exposedAccess : plannedAccess).find(stand);
                 if (access != null) return new BuildPose(stand, face, support, exposed, access);
             }
         }
@@ -1201,6 +1207,7 @@ final class StructureProject {
                                           Map<BlockPos, BlockState> cleared, Map<BlockPos, BlockState> current,
                                           Map<BlockPos, String> placed, boolean avoidCorners) {
         if (ProjectWater.source(placement)) return null;
+        var accessSearch = new BuildAccessSearch(client, cell.pos, cleared, current, current, placed);
         for (var face : ProjectPlacement.faces(placement)) {
             var support = cell.pos.offset(face.getOpposite());
             if (!loaded(client, support)) continue;
@@ -1215,7 +1222,7 @@ final class StructureProject {
                         || !safeStand(client, feet, current) || !clearStandingSpace(client, feet.up(2), current)) return false;
                 var eye = Vec3d.ofBottomCenter(feet).add(0, 2.62, 0);
                 if (!clearBuildFace(client, eye, cell.pos, support, face, current, placement, avoidCorners)) return false;
-                var route = builtAccess(client, feet, cell.pos, cleared, current, current, placed);
+                var route = accessSearch.find(feet);
                 if (route == null) return false;
                 routes.put(feet, route);
                 return true;
@@ -1243,48 +1250,90 @@ final class StructureProject {
         return findLowerActionStand(client, target, suitable);
     }
 
-    private static BuildAccess builtAccess(MinecraftClient client, BlockPos stand, BlockPos target,
-                                           Map<BlockPos, BlockState> cleared, Map<BlockPos, BlockState> current,
-                                           Map<BlockPos, BlockState> desired, Map<BlockPos, String> placed) {
-        var visited = new HashSet<BlockPos>();
-        var candidates = new ArrayDeque<AccessStep>();
-        candidates.add(new AccessStep(stand, null, 0));
-        visited.add(stand);
-        while (!candidates.isEmpty()) {
-            var candidate = candidates.removeFirst();
-            var step = candidate.pos;
-            if (safeStand(client, step, cleared)) {
-                var needs = new LinkedHashSet<String>();
-                var locks = new LinkedHashSet<String>();
-                for (var node = candidate; node != null; node = node.previous) {
-                    var route = node.pos;
-                    var dependency = placed.get(route.down());
-                    if (dependency != null) needs.add(dependency);
-                    locks.add(ProjectBlock.key(route));
-                    locks.add(ProjectBlock.key(route.up()));
-                    locks.add(ProjectBlock.key(route.down()));
-                }
-                return new BuildAccess(needs, locks);
-            }
-            if (candidate.distance >= 16) continue;
-            for (var direction : Direction.Type.HORIZONTAL) for (int dy : new int[]{0, -1, 1}) {
-                var next = step.offset(direction).up(dy);
-                if (visited.contains(next) || next.equals(target) || next.up().equals(target)
-                        || !loaded(client, next) || !loaded(client, next.up()) || !loaded(client, next.down())
-                        || !safeStand(client, next, current) || !safeStand(client, next, desired)) continue;
-                if (dy != 0) {
-                    var clearance = (dy < 0 ? next : step).up(2);
-                    if (!airAt(client, clearance, current) || !airAt(client, clearance, desired)) continue;
-                }
-                visited.add(next);
-                candidates.addLast(new AccessStep(next, candidate, candidate.distance + 1));
-            }
+    /**
+     * A single target's access search against fixed layouts. Nearby starting stands
+     * repeatedly visit the same cells, especially while testing a scaffold.
+     */
+    private static final class BuildAccessSearch {
+        private final MinecraftClient client;
+        private final BlockPos target;
+        private final Map<BlockPos, BlockState> cleared;
+        private final Map<BlockPos, BlockState> current;
+        private final Map<BlockPos, BlockState> desired;
+        private final Map<BlockPos, String> placed;
+        private final Map<BlockPos, Boolean> anchors = new HashMap<>();
+        private final Map<BlockPos, Boolean> walkable = new HashMap<>();
+        private final Map<BlockPos, Boolean> stepClearance = new HashMap<>();
+        private final Map<BlockPos, BuildAccess> routes = new HashMap<>();
+
+        BuildAccessSearch(MinecraftClient client, BlockPos target, Map<BlockPos, BlockState> cleared,
+                          Map<BlockPos, BlockState> current, Map<BlockPos, BlockState> desired,
+                          Map<BlockPos, String> placed) {
+            this.client = client;
+            this.target = target;
+            this.cleared = cleared;
+            this.current = current;
+            this.desired = desired;
+            this.placed = placed;
         }
-        return null;
+
+        BuildAccess find(BlockPos stand) {
+            // A failed route is also stable while these layouts are unchanged.
+            if (!routes.containsKey(stand)) routes.put(stand, search(stand));
+            return routes.get(stand);
+        }
+
+        private boolean walkable(BlockPos pos) {
+            return !pos.equals(target) && !pos.up().equals(target)
+                    && loaded(client, pos) && loaded(client, pos.up()) && loaded(client, pos.down())
+                    && safeStand(client, pos, current) && (current == desired || safeStand(client, pos, desired));
+        }
+
+        private BuildAccess search(BlockPos stand) {
+            var visited = new HashSet<BlockPos>();
+            var candidates = new ArrayDeque<AccessStep>();
+            candidates.add(new AccessStep(stand, null, 0));
+            visited.add(stand);
+            while (!candidates.isEmpty()) {
+                var candidate = candidates.removeFirst();
+                var step = candidate.pos;
+                if (anchors.computeIfAbsent(step, pos -> safeStand(client, pos, cleared))) {
+                    var needs = new LinkedHashSet<String>();
+                    var locks = new LinkedHashSet<String>();
+                    for (var node = candidate; node != null; node = node.previous) {
+                        var route = node.pos;
+                        var dependency = placed.get(route.down());
+                        if (dependency != null) needs.add(dependency);
+                        locks.add(ProjectBlock.key(route));
+                        locks.add(ProjectBlock.key(route.up()));
+                        locks.add(ProjectBlock.key(route.down()));
+                    }
+                    return new BuildAccess(needs, locks);
+                }
+                if (candidate.distance >= 16) continue;
+                for (var direction : Direction.Type.HORIZONTAL) for (int dy : new int[]{0, -1, 1}) {
+                    var next = step.offset(direction).up(dy);
+                    if (visited.contains(next) || !walkable.computeIfAbsent(next, this::walkable)) continue;
+                    if (dy != 0) {
+                        var clearance = (dy < 0 ? next : step).up(2);
+                        if (!stepClearance.computeIfAbsent(clearance, pos -> airAt(client, pos, current)
+                                && (current == desired || airAt(client, pos, desired)))) continue;
+                    }
+                    visited.add(next);
+                    candidates.addLast(new AccessStep(next, candidate, candidate.distance + 1));
+                }
+            }
+            return null;
+        }
+    }
+
+    private static BlockState layoutState(MinecraftClient client, BlockPos pos, Map<BlockPos, BlockState> layout) {
+        var planned = layout.get(pos);
+        return planned != null ? planned : client.world.getBlockState(pos);
     }
 
     private static boolean airAt(MinecraftClient client, BlockPos pos, Map<BlockPos, BlockState> layout) {
-        return layout.getOrDefault(pos, client.world.getBlockState(pos)).isAir();
+        return layoutState(client, pos, layout).isAir();
     }
 
     private static TemporarySupport temporarySupport(MinecraftClient client, Cell cell, Map<BlockPos, BlockState> layout,
@@ -1465,7 +1514,7 @@ final class StructureProject {
     }
 
     private static boolean clearStandingSpace(MinecraftClient client, BlockPos pos, Map<BlockPos, BlockState> layout) {
-        var state = layout.getOrDefault(pos, client.world.getBlockState(pos));
+        var state = layoutState(client, pos, layout);
         return state.getFluidState().isEmpty() && !(state.getBlock() instanceof net.minecraft.block.AbstractFireBlock)
                 && !state.isOf(Blocks.POWDER_SNOW) && !state.isOf(Blocks.SWEET_BERRY_BUSH) && !state.isOf(Blocks.WITHER_ROSE)
                 && state.getCollisionShape(client.world, pos).isEmpty();
@@ -1475,7 +1524,7 @@ final class StructureProject {
         var world = client.world;
         var below = stand.down();
         var above = stand.up();
-        var floor = layout.getOrDefault(below, world.getBlockState(below));
+        var floor = layoutState(client, below, layout);
         return ProjectPlacement.flushFloor(floor, world, below)
                 && clearStandingSpace(client, stand, layout) && clearStandingSpace(client, above, layout);
     }

@@ -3705,6 +3705,51 @@ class ProjectQueueTest {
         assertEquals(wall.id(), queue.claim(WORLD, "miner", kinds, 14).job().work().id());
     }
 
+    @Test void oneCarriedBlockCanUnblockAReplannedPlacementWithoutMovingTheRemainingBatch() throws Exception {
+        var journal = directory.resolve("single-placement-from-carried-cargo.json");
+        String chest = "block:33,65,-1";
+        String material = "minecraft:glass";
+        var bank = job("bank", TRANSFER, List.of());
+        var pickup = new ProjectQueue.Work("pickup", TRANSFER,
+                "{\"direction\":\"TAKE\",\"item\":\"minecraft:glass\",\"stock\":3}",
+                List.of(bank.id()), Set.of(chest), null, null, material);
+        var finished = new ProjectQueue.Work("place-100", BUILD, "{}", List.of(pickup.id()), Set.of(), pickup.id());
+        var window = new ProjectQueue.Work("place-112", BUILD,
+                "{\"target\":{\"x\":34,\"y\":67,\"z\":6},\"block\":\"minecraft:glass\"}",
+                List.of(pickup.id(), finished.id()), Set.of("block:34,67,6"), pickup.id());
+        var downstream = new ProjectQueue.Work("place-118", BUILD, "{}",
+                List.of(pickup.id(), window.id()), Set.of(), pickup.id());
+        var receipt = new ProjectQueue.ChestObservation(new ProjectQueue.ChestReport(chest, java.util.Map.of()), 3);
+        var carried = new ProjectQueue.Job(pickup, ProjectQueue.State.DONE, 1, "original", null, 0,
+                "Observed three glass in worker inventory", receipt);
+        var built = new ProjectQueue.Job(finished, ProjectQueue.State.DONE, 1, "original", null, 0, "Observed glass", null);
+        var untouched = new ProjectQueue.Job(downstream, ProjectQueue.State.WAITING, 0, null, null, 0, null, null);
+        var house = new ProjectQueue.Project("house", WORLD, List.of(
+                new ProjectQueue.Job(bank, ProjectQueue.State.DONE, 1, "original", null, 0, "Banked glass", null),
+                carried, built,
+                new ProjectQueue.Job(window, ProjectQueue.State.FAILED, 3, null, null, 0, ProjectQueue.TARGET_TIMEOUT, null),
+                untouched), null, chest, java.util.Map.of("pose:place-112", 1));
+        Files.writeString(journal, new com.google.gson.Gson().toJson(java.util.Map.of("schema", 1,
+                "projects", java.util.Map.of("house", house))));
+        var queue = new ProjectQueue(journal);
+        var kinds = Set.of(BUILD, TRANSFER);
+        java.util.function.Function<String, ProjectQueue.ResourceSite> locate = name ->
+                name.equals("helper") ? new ProjectQueue.ResourceSite(34, 65, 4) : new ProjectQueue.ResourceSite(83, -53, -47);
+        assertFalse(queue.offerConstructionHandoff(WORLD, "helper", "house", kinds, 4, locate, (worker, item) -> 0));
+        assertTrue(queue.offerConstructionHandoff(WORLD, "helper", "house", kinds, 5, locate, (worker, item) -> 1));
+        var restored = new ProjectQueue(journal);
+        var recovered = restored.claim(WORLD, "helper", kinds, "house", 6).job();
+        assertEquals("place-112", recovered.work().id());
+        assertEquals("recovery-place-112-cargo", recovered.work().sameWorkerAs());
+        assertNull(restored.claim(WORLD, "original", kinds, "house", 7));
+        assertTrue(restored.finish("house", "place-112", recovered.lease(), true, "Observed glass", 8));
+        var jobs = restored.snapshot(9).get(0).jobs();
+        assertTrue(jobs.contains(carried));
+        assertTrue(jobs.contains(built));
+        assertTrue(jobs.contains(untouched));
+        assertEquals("place-118", restored.claim(WORLD, "original", kinds, "house", 10).job().work().id());
+    }
+
     private void checkConstructionHandoff(boolean stockAvailable, boolean busySupplier, boolean closeSupplier) throws Exception {
         var journal = directory.resolve("construction-handoff-" + stockAvailable + ".json");
         var queue = new ProjectQueue(journal);

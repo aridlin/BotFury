@@ -94,6 +94,36 @@ class FleetTerrainView {
     return plate;
   }
 
+  static replaceMissingTextures(pixels, quarters) {
+    const width = 256;
+    const block = 16;
+    for (let z = 0; z < width; z += block) {
+      for (let x = 0; x < width; x += block) {
+        let missing = true;
+        for (let dz = 0; dz < block && missing; dz++) {
+          for (let dx = 0; dx < block; dx++) {
+            const offset = 4 * ((z + dz) * width + x + dx);
+            const expected = ((dx ^ dz) & 8) ? 248 : 0;
+            if (pixels[offset] !== expected || pixels[offset + 1] !== 0 || pixels[offset + 2] !== expected) {
+              missing = false;
+              break;
+            }
+          }
+        }
+        if (!missing) continue;
+        const color = quarters[(z >= 128 ? 2 : 0) + (x >= 128 ? 1 : 0)];
+        for (let dz = 0; dz < block; dz++) {
+          for (let dx = 0; dx < block; dx++) {
+            const offset = 4 * ((z + dz) * width + x + dx);
+            pixels[offset] = color >> 16;
+            pixels[offset + 1] = (color >> 8) & 255;
+            pixels[offset + 2] = color & 255;
+          }
+        }
+      }
+    }
+  }
+
   swatch(color) {
     if (this.swatches.has(color)) return this.swatches.get(color);
     if (this.swatches.size >= 256) this.swatches.delete(this.swatches.keys().next().value);
@@ -123,6 +153,7 @@ class FleetTerrainView {
       const brush = plate.getContext("2d", {willReadFrequently: true});
       brush.drawImage(source, 0, 0, 256, 256);
       const {data} = brush.getImageData(0, 0, 256, 256);
+      FleetTerrainView.replaceMissingTextures(data, tile.quarters);
       pending.image = FleetTerrainView.applyDither(plate, data, tile.x * 256, tile.z * 256);
       this.redraw();
     };

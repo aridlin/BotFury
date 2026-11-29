@@ -895,17 +895,22 @@ final class ProjectWorker {
             MiningTask.stop();
             fieldStoneUntil = nextWorkstationSearch = 0;
         }
-        if (fieldWorkstation == null && now >= nextWorkstationSearch
-                && FieldWorkstation.shouldUseFieldStation(block.target(), client.player.getBlockPos())
-                && !tryPlannedSurfaceStationFirst(client, now)) {
-            nextWorkstationSearch = now + seconds(8);
-            var nearby = FieldWorkstation.find(client, now, kind, production, rejectedFieldWorkbenches);
-            needsProductionBench = nearby == null && production.canUsePortableWorkbench(client);
-            if (nearby != null) {
-                halt(client);
-                fieldWorkstation = nearby;
-            } else if (kind == ProjectQueue.Kind.SMELT && startFieldStoneGather(client, now)) {
-                return true;
+        if (fieldWorkstation == null && now >= nextWorkstationSearch) {
+            var stand = interactionStand == null ? block.stand() : interactionStand;
+            boolean stalled = approach != null && now >= retryApproach && !BaritoneClient.pursuing(stand)
+                    && !production.reachableFromHere(client);
+            if ((stalled || FieldWorkstation.shouldUseFieldStation(block.target(), client.player.getBlockPos()))
+                    && !tryPlannedSurfaceStationFirst(client, now)) {
+                if (stalled) rejectedFieldWorkbenches.add(block.target());
+                nextWorkstationSearch = now + seconds(8);
+                var nearby = FieldWorkstation.find(client, now, kind, production, rejectedFieldWorkbenches);
+                needsProductionBench = nearby == null && production.canUsePortableWorkbench(client);
+                if (nearby != null) {
+                    halt(client);
+                    fieldWorkstation = nearby;
+                } else if (kind == ProjectQueue.Kind.SMELT && startFieldStoneGather(client, now)) {
+                    return true;
+                }
             }
         }
         if (fieldWorkstation == null) return false;
